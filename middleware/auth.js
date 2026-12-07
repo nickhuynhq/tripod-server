@@ -1,29 +1,21 @@
 import jwt from "jsonwebtoken";
 
-// User wants to like a post
-// User clicks like button => auth middleware (next) => like controller
+// Every token, including Google sign-ins, is issued by this server, so every
+// token is verified against SECRET_KEY.
+const auth = (req, res, next) => {
+  const token = req.headers.authorization?.split(" ")[1];
 
-const auth = async (req, res, next) => {
+  if (!token) return res.status(401).json({ message: "Unauthenticated" });
+
   try {
-    const token = req.headers.authorization.split(" ")[1];
-    // Check if token is Google Auth or my Custom Auth
-    const isCustomAuth = token.length < 500;
+    const decodedData = jwt.verify(token, process.env.SECRET_KEY);
 
-    let decodedData;
-
-    if (token && isCustomAuth) {
-      decodedData = jwt.verify(token, process.env.SECRET_KEY);
-
-      req.userId = decodedData?.id;
-    } else {
-      decodedData = jwt.decode(token);
-
-      req.userId = decodedData?.sub;
-    }
+    req.userId = decodedData.id;
+    req.userName = decodedData.name;
 
     next();
-  } catch (error) {
-    console.log(error);
+  } catch {
+    res.status(401).json({ message: "Unauthenticated" });
   }
 };
 
