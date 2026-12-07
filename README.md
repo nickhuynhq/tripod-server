@@ -33,10 +33,11 @@ $ npm install
 ```
 PORT = "PORT"
 CONNECTION_URL = "YOUR DATABASE CONNECTION URL HERE"
-SECRET_KEY = "YOUR SECRET KEY HERE"
+SECRET_KEY = "A LONG RANDOM SECRET"
+GOOGLE_CLIENT_ID = "YOUR GOOGLE OAUTH CLIENT ID (same as the client app)"
 ```
 
-4. Start Server
+4. Start Server (requires Node 20+; `npm run dev` restarts on changes)
 ```$ npm start```
 
 ## Author

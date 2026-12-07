@@ -1,131 +1,178 @@
 import mongoose from "mongoose";
 import PostMessage from "../models/postMessage.js";
 
+const LIMIT = 8;
+const MAX_COMMENT_LENGTH = 1000;
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Only these fields come from the client. creator, likes, comments and
+// createdAt are set by the server.
+const pickPostFields = ({ title, message, tags, selectedFile }) => ({
+  ...(typeof title === "string" && { title }),
+  ...(typeof message === "string" && { message }),
+  ...(Array.isArray(tags) && { tags: tags.filter((tag) => typeof tag === "string") }),
+  ...(typeof selectedFile === "string" && { selectedFile }),
+});
+
+const serverError = (res, error) => {
+  console.error(error);
+  res.status(500).json({ message: "Something went wrong." });
+};
+
 export const getPosts = async (req, res) => {
-  const { page } = req.query;
-  
+  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+
   try {
-      const LIMIT = 8;
-      const startIndex = (Number(page) - 1) * LIMIT; // get the starting index of every page
-  
-      const total = await PostMessage.countDocuments({});
-      const posts = await PostMessage.find().sort({ _id: -1 }).limit(LIMIT).skip(startIndex);
+    const startIndex = (page - 1) * LIMIT;
 
-      res.status(200).json({ data: posts, currentPage: Number(page), numberOfPages: Math.ceil(total / LIMIT)});
-  } catch (error) {    
-      res.status(404).json({ message: error });
+    const total = await PostMessage.countDocuments({});
+    const posts = await PostMessage.find().sort({ _id: -1 }).limit(LIMIT).skip(startIndex);
+
+    res.status(200).json({ data: posts, currentPage: page, numberOfPages: Math.ceil(total / LIMIT) });
+  } catch (error) {
+    serverError(res, error);
   }
-}
+};
 
-export const getPost = async (req, res) => { 
+export const getPost = async (req, res) => {
   const { id } = req.params;
 
-  try {
-      const post = await PostMessage.findById(id);
-      
-      res.status(200).json(post);
-  } catch (error) {
-      res.status(404).json({ message: error });
-  }
-}
+  if (!mongoose.Types.ObjectId.isValid(id))
+    return res.status(404).json({ message: "No post with that id" });
 
+  try {
+    const post = await PostMessage.findById(id);
+
+    if (!post) return res.status(404).json({ message: "No post with that id" });
+
+    res.status(200).json(post);
+  } catch (error) {
+    serverError(res, error);
+  }
+};
 
 export const getPostsBySearch = async (req, res) => {
-  const { searchQuery, tags } = req.query;
+  const searchQuery = String(req.query.searchQuery ?? "").slice(0, 100);
+  const tags = String(req.query.tags ?? "").split(",").filter(Boolean);
 
   try {
-    // i will ignore, for example: "Test test TEST", will all be the same
-    const title = new RegExp(searchQuery, "i");
+    // Escape the query so it matches literally and can't run a slow regex
+    const title = new RegExp(escapeRegExp(searchQuery), "i");
     const posts = await PostMessage.find({
-      // Find either title or tags, in which the tags is the same as our tags
-      $or: [{ title }, { tags: { $in: tags.split(",") } }],
+      $or: [{ title }, { tags: mongoose.trusted({ $in: tags }) }],
     });
     res.status(200).json(posts);
   } catch (error) {
-    res.status(404).json({ message: error });
+    serverError(res, error);
   }
 };
 
 export const createPost = async (req, res) => {
-  const post = req.body;
-
   const newPost = new PostMessage({
-    ...post,
+    ...pickPostFields(req.body),
+    name: req.userName,
     creator: req.userId,
     createdAt: new Date().toISOString(),
   });
+
   try {
     await newPost.save();
 
     res.status(201).json(newPost);
   } catch (error) {
-    res.status(409).json({ message: error });
+    serverError(res, error);
   }
 };
 
 export const updatePost = async (req, res) => {
-  const { id: _id } = req.params;
-  const post = req.body;
+  const { id } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(_id))
-    return res.status(404).send("No post with that id");
+  if (!mongoose.Types.ObjectId.isValid(id))
+    return res.status(404).json({ message: "No post with that id" });
 
-  const updatedPost = await PostMessage.findByIdAndUpdate(
-    _id,
-    { ...post, _id },
-    { new: true }
-  );
+  try {
+    const updatedPost = await PostMessage.findOneAndUpdate(
+      { _id: id, creator: req.userId },
+      pickPostFields(req.body),
+      { returnDocument: "after" }
+    );
 
-  res.status(200).json(updatedPost);
+    if (!updatedPost)
+      return res.status(404).json({ message: "No post with that id" });
+
+    res.status(200).json(updatedPost);
+  } catch (error) {
+    serverError(res, error);
+  }
 };
 
 export const deletePost = async (req, res) => {
   const { id } = req.params;
 
   if (!mongoose.Types.ObjectId.isValid(id))
-    return res.status(404).send("No post with that id");
+    return res.status(404).json({ message: "No post with that id" });
 
-  await PostMessage.findByIdAndDelete(id);
+  try {
+    const deletedPost = await PostMessage.findOneAndDelete({ _id: id, creator: req.userId });
 
-  res.status(204).json({ message: "Post deleted successfully" });
+    if (!deletedPost)
+      return res.status(404).json({ message: "No post with that id" });
+
+    res.status(200).json({ message: "Post deleted successfully" });
+  } catch (error) {
+    serverError(res, error);
+  }
 };
 
 export const likePost = async (req, res) => {
   const { id } = req.params;
 
-  if (!req.userId) return res.json({ message: "Unauthenticated" });
-
   if (!mongoose.Types.ObjectId.isValid(id))
-    return res.status(404).send("No post with that id");
+    return res.status(404).json({ message: "No post with that id" });
 
-  const post = await PostMessage.findById(id);
-  const index = post.likes.findIndex((id) => id === String(req.userId));
+  try {
+    const post = await PostMessage.findById(id);
 
-  if (index === -1) {
-    post.likes.push(req.userId);
-  } else {
-    post.likes = post.likes.filter((id) => id !== String(req.userId));
+    if (!post) return res.status(404).json({ message: "No post with that id" });
+
+    const userId = String(req.userId);
+    const update = post.likes.includes(userId)
+      ? { $pull: { likes: userId } }
+      : { $addToSet: { likes: userId } };
+
+    const updatedPost = await PostMessage.findByIdAndUpdate(id, update, { returnDocument: "after" });
+
+    res.status(200).json(updatedPost);
+  } catch (error) {
+    serverError(res, error);
   }
-
-  const updatedPost = await PostMessage.findByIdAndUpdate(id, post, {
-    new: true,
-  });
-
-  res.status(200).json(updatedPost);
 };
 
 export const commentPost = async (req, res) => {
-  const {id} = req.params;
-  const {value} = req.body;
+  const { id } = req.params;
+  const { value } = req.body;
 
-  // get post from database
-  const post = await PostMessage.findById(id);
+  if (!mongoose.Types.ObjectId.isValid(id))
+    return res.status(404).json({ message: "No post with that id" });
 
-  // add comment to the post
-  post.comments.push(value);  
+  if (typeof value !== "string" || !value.trim() || value.length > MAX_COMMENT_LENGTH)
+    return res.status(400).json({ message: "Invalid comment" });
 
-  // update post to database
-  const updatedPost = await PostMessage.findByIdAndUpdate(id, post, { new: true })
+  try {
+    // The author name comes from the token, so a comment can't claim to be
+    // from someone else.
+    const updatedPost = await PostMessage.findByIdAndUpdate(
+      id,
+      { $push: { comments: `${req.userName}: ${value.trim()}` } },
+      { returnDocument: "after" }
+    );
 
-  res.status(200).json(updatedPost)
-}
+    if (!updatedPost)
+      return res.status(404).json({ message: "No post with that id" });
+
+    res.status(200).json(updatedPost);
+  } catch (error) {
+    serverError(res, error);
+  }
+};

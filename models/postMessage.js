@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const postSchema = mongoose.Schema({
+const postSchema = new mongoose.Schema({
   title: String,
   message: String,
   name: String,
@@ -9,7 +9,7 @@ const postSchema = mongoose.Schema({
   selectedFile: String,
   likes: { type: [String], default: [] },
   comments: { type: [String], default: [] },
-  createdAt: { type: Date, default: new Date() },
+  createdAt: { type: Date, default: Date.now },
 });
 
 const PostMessage = mongoose.model("PostMessage", postSchema);
